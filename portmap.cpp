@@ -29,6 +29,7 @@
 
 #include "nat_pmp.hpp"
 #include "pcp.hpp"
+#include "upnp_igd.hpp"
 
 namespace gn::link::portmap {
 
@@ -170,6 +171,7 @@ void PortMap::set_gateway_override(std::string ipv4) noexcept {
     std::lock_guard<std::mutex> lk(state_mu_);
     gateway_override_ = std::move(ipv4);
     supported_cache_.reset();
+    upnp_service_.reset();
 }
 
 void PortMap::set_supported_protocols_override(std::uint32_t mask) noexcept {
@@ -298,6 +300,18 @@ std::uint32_t PortMap::probe_protocols(const std::string& gateway_ip) noexcept {
         }
     }
 
+    // UPnP IGD probe — SSDP M-SEARCH. Only flips the bit if discovery
+    // returns a usable WANIPConnection control URL. We skip the probe
+    // entirely when the gateway is the unroutable `0.0.0.0` (unit
+    // tests pin this) so the test path stays under 5 ms.
+    if (gateway_ip != "0.0.0.0") {
+        if (auto svc = upnp_igd::discover()) {
+            mask |= GN_PORTMAP_PROTO_UPNP;
+            std::lock_guard<std::mutex> lk(state_mu_);
+            upnp_service_ = std::move(*svc);
+        }
+    }
+
     return mask;
 }
 
@@ -419,12 +433,46 @@ int PortMap::try_upnp(const std::string& gateway_ip,
                        std::uint32_t lifetime_s,
                        gn_portmap_mapping_t* out) noexcept {
     (void)gateway_ip;
-    (void)protocol;
-    (void)int_port;
-    (void)ext_port_hint;
-    (void)lifetime_s;
-    (void)out;
-    return -1;
+
+    // Reuse the cached descriptor populated during probe_protocols.
+    // On a cache miss (e.g. caller pinned the supported mask via the
+    // override knob without going through probe_protocols), run a
+    // one-shot discovery now.
+    std::optional<upnp_igd::ServiceDescriptor> svc;
+    {
+        std::lock_guard<std::mutex> lk(state_mu_);
+        if (upnp_service_.has_value()) {
+            svc = *upnp_service_;
+        }
+    }
+    if (!svc) {
+        svc = upnp_igd::discover();
+        if (!svc) return -1;
+        std::lock_guard<std::mutex> lk(state_mu_);
+        upnp_service_ = *svc;
+    }
+
+    const auto granted = upnp_igd::add_mapping(
+        *svc, protocol, int_port, ext_port_hint, lifetime_s);
+    if (!granted) return -1;
+
+    set_mapping(out, protocol, int_port, granted->ext_port,
+                granted->lifetime_s, granted->ext_ip);
+
+    {
+        std::lock_guard<std::mutex> lk(state_mu_);
+        Mapping m{};
+        m.protocol     = protocol;
+        m.int_port     = int_port;
+        m.ext_port     = granted->ext_port;
+        m.lifetime_s   = granted->lifetime_s;
+        m.granted_at   = std::chrono::steady_clock::now();
+        m.ext_ip       = granted->ext_ip;
+        m.protocol_bit = GN_PORTMAP_PROTO_UPNP;
+        mappings_[protocol_key(protocol, int_port)] = m;
+    }
+    start_renewal_thread();
+    return 0;
 }
 
 int PortMap::request(gn_portmap_protocol_t protocol,
@@ -489,6 +537,21 @@ int PortMap::release(gn_portmap_protocol_t protocol,
         }
     }
     if (!present || gw.empty()) {
+        return 0;
+    }
+
+    // UPnP has an explicit DeletePortMapping action; the NAT-PMP /
+    // PCP delete path is the lifetime = 0 idiom on the protocol the
+    // mapping was granted with.
+    if (copy.protocol_bit == GN_PORTMAP_PROTO_UPNP) {
+        std::optional<upnp_igd::ServiceDescriptor> svc;
+        {
+            std::lock_guard<std::mutex> lk(state_mu_);
+            if (upnp_service_.has_value()) svc = *upnp_service_;
+        }
+        if (svc) {
+            (void)upnp_igd::delete_mapping(*svc, protocol, copy.ext_port);
+        }
         return 0;
     }
 
@@ -564,6 +627,9 @@ void PortMap::renewal_loop() {
             } else if (m.protocol_bit == GN_PORTMAP_PROTO_NATPMP) {
                 (void)try_nat_pmp(gw, m.protocol, m.int_port, m.ext_port,
                                    m.lifetime_s, &dummy);
+            } else if (m.protocol_bit == GN_PORTMAP_PROTO_UPNP) {
+                (void)try_upnp(gw, m.protocol, m.int_port, m.ext_port,
+                                m.lifetime_s, &dummy);
             }
         }
 

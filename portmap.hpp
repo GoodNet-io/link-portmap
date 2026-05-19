@@ -25,6 +25,8 @@
 #include <sdk/host_api.h>
 #include <sdk/types.h>
 
+#include "upnp_igd.hpp"
+
 namespace gn::link::portmap {
 
 /// Hard upper bound on the wire size of any NAT-PMP / PCP message we
@@ -246,6 +248,10 @@ private:
     std::unordered_map<std::uint32_t, Mapping> mappings_;
     std::string                              gateway_override_;
     std::optional<std::uint32_t>             supported_override_;
+    /// Cached UPnP IGD descriptor — populated when SSDP discovery
+    /// succeeds during `probe_protocols`. Reused across requests so we
+    /// pay the SSDP+HTTP-GET cost once per cache lifetime.
+    std::optional<upnp_igd::ServiceDescriptor> upnp_service_;
 
     std::atomic<bool>                       shutdown_{false};
     std::thread                             renewal_thread_;

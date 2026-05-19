@@ -12,7 +12,7 @@ behind a symmetric NAT that STUN cannot punch.
 |---------------------|----------|---------------|-------|
 | NAT-PMP             | RFC 6886 | implemented   | 12-byte request / 16-byte response on UDP/5351. Default gateway resolved from `/proc/net/route`. |
 | PCP — MAP opcode    | RFC 6887 | implemented   | 60-byte MAP request (24-byte common header + 36-byte body). Client IP carried as IPv4-mapped IPv6. PEER / FILTER opcodes are out of scope for v1. |
-| UPnP IGD            | IGD-D 1.0/2.0 | stub      | `try_upnp` returns -1; the SSDP discovery + SOAP control codec is not in tree. |
+| UPnP IGD            | IGD-D 1.0/2.0 | implemented   | SSDP M-SEARCH on `239.255.255.250:1900` (MX = 2 s) → HTTP GET device description → `WANIPConnection:1` `<controlURL>` extraction → SOAP `AddPortMapping` + `GetExternalIPAddress`. `:2` accepted as fallback because the actions are wire-compatible for the parameters we send. Hand-rolled HTTP/SSDP socket layer — no curl / Boost dep. Live-router integration test gated on `GN_PORTMAP_UPNP_LIVE_TEST`. |
 
 The plugin probes PCP and NAT-PMP at first call and caches the
 result. A failing `request()` invalidates the cache so the next call

@@ -26,6 +26,7 @@ add_library(goodnet_portmap_objects OBJECT
     portmap.cpp
     nat_pmp.cpp
     pcp.cpp
+    upnp_igd.cpp
 )
 target_link_libraries(goodnet_portmap_objects PUBLIC GoodNet::sdk Threads::Threads)
 target_compile_features(goodnet_portmap_objects PUBLIC cxx_std_23)
