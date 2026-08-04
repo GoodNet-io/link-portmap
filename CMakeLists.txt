@@ -37,9 +37,12 @@ target_include_directories(goodnet_portmap_objects PUBLIC
 set_target_properties(goodnet_portmap_objects PROPERTIES
     POSITION_INDEPENDENT_CODE ON)
 
+# The portmap extension is now bundled inside goodnet_link_ice.
+# The standalone .so is kept for explicit opt-in builds only.
 add_plugin(goodnet_link_portmap
     plugin_entry.cpp
 )
+set_target_properties(goodnet_link_portmap PROPERTIES EXCLUDE_FROM_ALL ON)
 target_link_libraries(goodnet_link_portmap
     PRIVATE goodnet_portmap_objects Threads::Threads)
 
